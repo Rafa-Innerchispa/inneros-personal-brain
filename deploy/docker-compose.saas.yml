@@ -1,0 +1,16 @@
+services:
+  second-brain-saas:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.saas
+    container_name: innerchispa-second-brain-saas
+    restart: unless-stopped
+    environment:
+      INNERCHISPA_SAAS_DATA_DIR: /data/saas
+    ports:
+      - "127.0.0.1:8090:8090"
+    volumes:
+      - saas_data:/data/saas
+
+volumes:
+  saas_data:
