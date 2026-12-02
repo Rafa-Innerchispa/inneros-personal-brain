@@ -1,0 +1,12 @@
+# Reference Caddy block for brain.innerchispa.us (auto-TLS HTTP/2 + HTTP/3)
+# Do NOT enable until owner confirms DNS A record and VPS headroom.
+brain.innerchispa.us {
+    encode zstd gzip
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "no-referrer"
+    }
+    reverse_proxy 127.0.0.1:8090
+}

@@ -348,6 +348,51 @@ class SecondBrainSaaSStore:
                         prev_hash TEXT NOT NULL,
                         hash TEXT NOT NULL
                     );
+
+                    CREATE TABLE IF NOT EXISTS oauth_clients (
+                        client_id TEXT PRIMARY KEY,
+                        client_name TEXT NOT NULL,
+                        redirect_uris_json TEXT NOT NULL,
+                        created_at TEXT NOT NULL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS oauth_auth_codes (
+                        code_hash TEXT PRIMARY KEY,
+                        client_id TEXT NOT NULL,
+                        user_id TEXT NOT NULL,
+                        tenant_id TEXT NOT NULL,
+                        role TEXT NOT NULL,
+                        redirect_uri TEXT NOT NULL,
+                        scope TEXT NOT NULL,
+                        code_challenge TEXT NOT NULL,
+                        code_challenge_method TEXT NOT NULL,
+                        expires_at TEXT NOT NULL,
+                        used_at TEXT,
+                        created_at TEXT NOT NULL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS oauth_refresh_tokens (
+                        refresh_hash TEXT PRIMARY KEY,
+                        client_id TEXT NOT NULL,
+                        user_id TEXT NOT NULL,
+                        tenant_id TEXT NOT NULL,
+                        role TEXT NOT NULL,
+                        scope TEXT NOT NULL,
+                        expires_at TEXT NOT NULL,
+                        revoked_at TEXT,
+                        created_at TEXT NOT NULL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS support_tickets (
+                        ticket_id TEXT PRIMARY KEY,
+                        tenant_id TEXT NOT NULL,
+                        subject TEXT NOT NULL,
+                        message TEXT NOT NULL,
+                        severity TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        created_by TEXT NOT NULL,
+                        created_at TEXT NOT NULL
+                    );
                     """
                 )
                 conn.commit()
@@ -1322,3 +1367,509 @@ class SecondBrainSaaSStore:
             )
             restored += 1
         return {"tenant_id": tid, "restored_documents": restored, "status": "RESTORED_VERIFIED"}
+
+    # ------------------------------------------------------------------
+    # Access Recovery (Time-Limited Single-Use Hashed Reset Token)
+    # ------------------------------------------------------------------
+
+    def request_password_recovery(self, email: str) -> Dict[str, Any]:
+        clean = (email or "").strip().lower()
+        with self._lock:
+            conn = self._conn()
+            try:
+                row = conn.execute("SELECT user_id, tenant_id, email, role FROM users WHERE email = ?", (clean,)).fetchone()
+                if not row:
+                    # Do not leak user existence in production UI; return generic response
+                    return {"accepted": True, "expires_in_seconds": 900}
+                raw = f"icr_{secrets.token_urlsafe(24)}"
+                h = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+                exp = (now_dt() + datetime.timedelta(seconds=900)).isoformat()
+                conn.execute(
+                    "UPDATE users SET reset_token_hash = ?, reset_expires_at = ? WHERE user_id = ?",
+                    (h, exp, row["user_id"]),
+                )
+                self._append_audit_locked(
+                    conn,
+                    tenant_id=row["tenant_id"],
+                    actor=clean,
+                    role=row["role"],
+                    event_type="auth.recovery_requested",
+                    target=row["user_id"],
+                    outcome="OK",
+                )
+                conn.commit()
+                return {"accepted": True, "expires_in_seconds": 900, "delivery_preview_token": raw}
+            finally:
+                conn.close()
+
+    def confirm_password_recovery(self, email: str, recovery_token: str, new_password: str) -> Dict[str, Any]:
+        clean = (email or "").strip().lower()
+        pw_hash = hash_password(new_password)
+        tok_hash = hashlib.sha256((recovery_token or "").encode("utf-8")).hexdigest()
+        now_s = now_iso()
+        with self._lock:
+            conn = self._conn()
+            try:
+                row = conn.execute(
+                    "SELECT user_id, tenant_id, role, reset_token_hash, reset_expires_at FROM users WHERE email = ?",
+                    (clean,),
+                ).fetchone()
+                if not row or not row["reset_token_hash"] or not hmac.compare_digest(row["reset_token_hash"], tok_hash):
+                    raise SaaSError(400, "Invalid or expired recovery token")
+                if not row["reset_expires_at"] or row["reset_expires_at"] < now_s:
+                    raise SaaSError(400, "Recovery token has expired")
+                conn.execute(
+                    "UPDATE users SET password_hash = ?, reset_token_hash = NULL, reset_expires_at = NULL WHERE user_id = ?",
+                    (pw_hash, row["user_id"]),
+                )
+                # Revoke existing sessions on password reset
+                conn.execute("UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL", (now_s, row["user_id"]))
+                self._append_audit_locked(
+                    conn,
+                    tenant_id=row["tenant_id"],
+                    actor=clean,
+                    role=row["role"],
+                    event_type="auth.password_reset",
+                    target=row["user_id"],
+                    outcome="OK",
+                )
+                conn.commit()
+                return {"reset": True, "email": clean}
+            finally:
+                conn.close()
+
+    # ------------------------------------------------------------------
+    # OAuth 2.0 Dynamic Registration + Authorization Code PKCE (S256)
+    # ------------------------------------------------------------------
+
+    def register_oauth_client(self, client_name: str, redirect_uris: List[str]) -> Dict[str, Any]:
+        clean_uris = [u.strip() for u in (redirect_uris or []) if u and u.strip().startswith(("https://", "http://127.0.0.1", "http://localhost"))]
+        if not clean_uris:
+            raise SaaSError(400, "At least one valid https:// or loopback redirect_uri is required")
+        cid = f"ic_cli_{secrets.token_hex(8)}"
+        at = now_iso()
+        with self._lock:
+            conn = self._conn()
+            try:
+                conn.execute(
+                    "INSERT INTO oauth_clients (client_id, client_name, redirect_uris_json, created_at) VALUES (?, ?, ?, ?)",
+                    (cid, (client_name or "ChatGPT MCP Client").strip()[:80], json.dumps(clean_uris), at),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        return {
+            "client_id": cid,
+            "client_name": (client_name or "ChatGPT MCP Client").strip()[:80],
+            "redirect_uris": clean_uris,
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"],
+            "token_endpoint_auth_method": "none",
+        }
+
+    def get_oauth_client(self, client_id: str) -> Dict[str, Any]:
+        with self._lock:
+            conn = self._conn()
+            try:
+                row = conn.execute("SELECT * FROM oauth_clients WHERE client_id = ?", (client_id,)).fetchone()
+                if not row:
+                    raise SaaSError(400, "Unknown OAuth client_id")
+                return {
+                    "client_id": row["client_id"],
+                    "client_name": row["client_name"],
+                    "redirect_uris": json.loads(row["redirect_uris_json"]),
+                }
+            finally:
+                conn.close()
+
+    def create_oauth_auth_code(
+        self,
+        *,
+        client_id: str,
+        redirect_uri: str,
+        scope: str,
+        code_challenge: str,
+        code_challenge_method: str,
+        principal: Dict[str, Any],
+    ) -> str:
+        cli = self.get_oauth_client(client_id)
+        if redirect_uri not in cli["redirect_uris"]:
+            raise SaaSError(400, "redirect_uri does not match registered client")
+        if code_challenge_method != "S256" or not code_challenge or len(code_challenge) < 32:
+            raise SaaSError(400, "PKCE S256 code_challenge is mandatory")
+        if principal["role"] == "superadmin" and principal["tenant_id"] == "innerchispa-system":
+            raise SaaSError(403, "Sign in as a tenant user (not platform superadmin) to authorize organization MCP access")
+        req_scopes = [s for s in (scope or "brain:read").split() if s == "brain:read"]
+        if not req_scopes:
+            raise SaaSError(400, "Only scope 'brain:read' is permitted in read-only commercial MCP v1")
+
+        raw_code = f"icc_{secrets.token_urlsafe(32)}"
+        code_hash = hashlib.sha256(raw_code.encode("utf-8")).hexdigest()
+        at = now_dt()
+        exp = (at + datetime.timedelta(seconds=300)).isoformat()
+        with self._lock:
+            conn = self._conn()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO oauth_auth_codes (
+                        code_hash, client_id, user_id, tenant_id, role, redirect_uri, scope,
+                        code_challenge, code_challenge_method, expires_at, used_at, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'S256', ?, NULL, ?)
+                    """,
+                    (code_hash, client_id, principal["user_id"], principal["tenant_id"], principal["role"], redirect_uri, "brain:read", code_challenge, exp, at.isoformat()),
+                )
+                self._append_audit_locked(
+                    conn,
+                    tenant_id=principal["tenant_id"],
+                    actor=principal["email"],
+                    role=principal["role"],
+                    event_type="oauth.code_issued",
+                    target=client_id,
+                    outcome="OK",
+                    details={"scope": "brain:read"},
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        return raw_code
+
+    def exchange_oauth_code(
+        self,
+        *,
+        client_id: str,
+        code: str,
+        redirect_uri: str,
+        code_verifier: str,
+        audience: str,
+    ) -> Dict[str, Any]:
+        code_hash = hashlib.sha256((code or "").encode("utf-8")).hexdigest()
+        now_s = now_iso()
+        with self._lock:
+            conn = self._conn()
+            try:
+                row = conn.execute("SELECT * FROM oauth_auth_codes WHERE code_hash = ?", (code_hash,)).fetchone()
+                if not row or row["client_id"] != client_id or row["redirect_uri"] != redirect_uri:
+                    raise SaaSError(400, "Invalid authorization code or client binding")
+                if row["used_at"] is not None:
+                    raise SaaSError(400, "Authorization code already consumed (replay blocked)")
+                if row["expires_at"] < now_s:
+                    raise SaaSError(400, "Authorization code expired")
+
+                # Verify PKCE S256
+                calc_chal = base64.urlsafe_b64encode(hashlib.sha256((code_verifier or "").encode("ascii")).digest()).rstrip(b"=").decode("ascii")
+                if not hmac.compare_digest(calc_chal, row["code_challenge"]):
+                    raise SaaSError(400, "PKCE S256 code_verifier mismatch")
+
+                # Consume code atomically
+                cur = conn.execute(
+                    "UPDATE oauth_auth_codes SET used_at = ? WHERE code_hash = ? AND used_at IS NULL",
+                    (now_s, code_hash),
+                )
+                if cur.rowcount == 0:
+                    raise SaaSError(400, "Authorization code already consumed")
+
+                access_tok = f"icm_{secrets.token_urlsafe(32)}"
+                access_hash = hashlib.sha256(access_tok.encode("utf-8")).hexdigest()
+                refresh_tok = f"icrf_{secrets.token_urlsafe(32)}"
+                refresh_hash = hashlib.sha256(refresh_tok.encode("utf-8")).hexdigest()
+                at = now_dt()
+                acc_exp = (at + datetime.timedelta(seconds=3600)).isoformat()
+                ref_exp = (at + datetime.timedelta(days=30)).isoformat()
+
+                conn.execute(
+                    """
+                    INSERT INTO sessions (token_hash, user_id, tenant_id, role, token_kind, scopes, audience, expires_at, revoked_at, created_at)
+                    VALUES (?, ?, ?, ?, 'mcp_oauth', ?, ?, ?, NULL, ?)
+                    """,
+                    (access_hash, row["user_id"], row["tenant_id"], row["role"], row["scope"], audience, acc_exp, at.isoformat()),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO oauth_refresh_tokens (refresh_hash, client_id, user_id, tenant_id, role, scope, expires_at, revoked_at, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)
+                    """,
+                    (refresh_hash, client_id, row["user_id"], row["tenant_id"], row["role"], row["scope"], ref_exp, at.isoformat()),
+                )
+                self._append_audit_locked(
+                    conn,
+                    tenant_id=row["tenant_id"],
+                    actor=row["user_id"],
+                    role=row["role"],
+                    event_type="oauth.token_exchanged",
+                    target=client_id,
+                    outcome="OK",
+                    details={"scope": row["scope"], "audience": audience},
+                )
+                conn.commit()
+                return {
+                    "access_token": access_tok,
+                    "token_type": "Bearer",
+                    "expires_in": 3600,
+                    "refresh_token": refresh_tok,
+                    "scope": row["scope"],
+                }
+            finally:
+                conn.close()
+
+    def refresh_oauth_token(self, *, client_id: str, refresh_token: str, audience: str) -> Dict[str, Any]:
+        ref_hash = hashlib.sha256((refresh_token or "").encode("utf-8")).hexdigest()
+        now_s = now_iso()
+        with self._lock:
+            conn = self._conn()
+            try:
+                row = conn.execute("SELECT * FROM oauth_refresh_tokens WHERE refresh_hash = ?", (ref_hash,)).fetchone()
+                if not row or row["client_id"] != client_id or row["revoked_at"] is not None or row["expires_at"] < now_s:
+                    raise SaaSError(401, "Invalid, revoked, or expired refresh_token")
+                # Rotate refresh token (revoke old, issue new)
+                conn.execute("UPDATE oauth_refresh_tokens SET revoked_at = ? WHERE refresh_hash = ?", (now_s, ref_hash))
+
+                access_tok = f"icm_{secrets.token_urlsafe(32)}"
+                access_hash = hashlib.sha256(access_tok.encode("utf-8")).hexdigest()
+                new_refresh = f"icrf_{secrets.token_urlsafe(32)}"
+                new_ref_hash = hashlib.sha256(new_refresh.encode("utf-8")).hexdigest()
+                at = now_dt()
+                acc_exp = (at + datetime.timedelta(seconds=3600)).isoformat()
+                ref_exp = (at + datetime.timedelta(days=30)).isoformat()
+
+                conn.execute(
+                    """
+                    INSERT INTO sessions (token_hash, user_id, tenant_id, role, token_kind, scopes, audience, expires_at, revoked_at, created_at)
+                    VALUES (?, ?, ?, ?, 'mcp_oauth', ?, ?, ?, NULL, ?)
+                    """,
+                    (access_hash, row["user_id"], row["tenant_id"], row["role"], row["scope"], audience, acc_exp, at.isoformat()),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO oauth_refresh_tokens (refresh_hash, client_id, user_id, tenant_id, role, scope, expires_at, revoked_at, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)
+                    """,
+                    (new_ref_hash, client_id, row["user_id"], row["tenant_id"], row["role"], row["scope"], ref_exp, at.isoformat()),
+                )
+                self._append_audit_locked(
+                    conn,
+                    tenant_id=row["tenant_id"],
+                    actor=row["user_id"],
+                    role=row["role"],
+                    event_type="oauth.token_refreshed",
+                    target=client_id,
+                    outcome="OK",
+                )
+                conn.commit()
+                return {
+                    "access_token": access_tok,
+                    "token_type": "Bearer",
+                    "expires_in": 3600,
+                    "refresh_token": new_refresh,
+                    "scope": row["scope"],
+                }
+            finally:
+                conn.close()
+
+    # ------------------------------------------------------------------
+    # Connectors (Notion / Google Drive Incremental Sync), Onboarding & Support
+    # ------------------------------------------------------------------
+
+    def configure_connector(
+        self,
+        *,
+        tenant_id: str,
+        provider: str,
+        authorized_scope: str,
+        source_refs: List[str],
+        actor: str,
+        actor_role: str,
+    ) -> Dict[str, Any]:
+        if provider not in {"direct_upload", "notion", "google_drive"}:
+            raise SaaSError(400, f"MVP supports connectors: direct_upload, notion, google_drive (got {provider!r})")
+        at = now_iso()
+        cfg = {"authorized_scope": authorized_scope.strip(), "source_refs": [s.strip() for s in source_refs if s.strip()][:50]}
+        with self._lock:
+            conn = self._conn()
+            try:
+                cur = conn.execute(
+                    "UPDATE connectors SET status = 'connected', config_json = ?, updated_at = ? WHERE tenant_id = ? AND provider = ?",
+                    (json.dumps(cfg), at, tenant_id, provider),
+                )
+                if cur.rowcount == 0:
+                    raise SaaSError(404, "Connector not found for tenant")
+                self._append_audit_locked(
+                    conn,
+                    tenant_id=tenant_id,
+                    actor=actor,
+                    role=actor_role,
+                    event_type="connector.configured",
+                    target=provider,
+                    outcome="CONNECTED",
+                    details={"sources_count": len(cfg["source_refs"])},
+                )
+                conn.commit()
+                return {"tenant_id": tenant_id, "provider": provider, "status": "connected", "config": cfg, "updated_at": at}
+            finally:
+                conn.close()
+
+    def sync_connector_items(
+        self,
+        *,
+        tenant_id: str,
+        provider: str,
+        items: List[Dict[str, Any]],
+        actor: str,
+        actor_role: str,
+    ) -> Dict[str, Any]:
+        """Incremental, deduplicated ingestion for authorized connector items (Notion pages / Drive docs)."""
+        if provider not in {"notion", "google_drive", "direct_upload"}:
+            raise SaaSError(400, f"Unsupported provider {provider!r}")
+        indexed = 0
+        deduped = 0
+        doc_ids: List[str] = []
+        for item in items[:50]:
+            title = str(item.get("title") or "Synced Item").strip()
+            body = str(item.get("content") or "").strip()
+            if not body:
+                continue
+            ext_id = re.sub(r"[^a-zA-Z0-9._-]", "_", str(item.get("external_id") or title))[:48]
+            res = self.upload_document(
+                tenant_id=tenant_id,
+                title=title,
+                filename=f"{provider}_{ext_id}.md",
+                content_bytes=body.encode("utf-8"),
+                doc_type=str(item.get("doc_type") or "document"),
+                source_type=provider,
+                actor=actor,
+                actor_role=actor_role,
+            )
+            doc_ids.append(res["doc_id"])
+            if res.get("deduplicated"):
+                deduped += 1
+            else:
+                indexed += 1
+        return {
+            "tenant_id": tenant_id,
+            "provider": provider,
+            "synced_at": now_iso(),
+            "indexed": indexed,
+            "deduplicated": deduped,
+            "doc_ids": doc_ids,
+        }
+
+    def get_onboarding_checklist(self, tenant_id: str) -> Dict[str, Any]:
+        st = self.get_tenant_status(tenant_id)
+        u = st["usage"]
+        with self._lock:
+            conn = self._conn()
+            try:
+                has_mcp = conn.execute("SELECT 1 FROM sessions WHERE tenant_id = ? AND token_kind = 'mcp_oauth' LIMIT 1", (tenant_id,)).fetchone() is not None
+                has_export = conn.execute("SELECT 1 FROM audit_trail WHERE tenant_id = ? AND event_type = 'tenant.exported' LIMIT 1", (tenant_id,)).fetchone() is not None
+            finally:
+                conn.close()
+        steps = [
+            {"id": "org_active", "title": "Organization provisioned & admin signed in", "done": st["organization"]["status"] == "active"},
+            {"id": "first_doc", "title": "First document uploaded & SHA-256 verified", "done": u["documents"] >= 1},
+            {"id": "graph_built", "title": "Knowledge graph generated from real documents", "done": u["graph_nodes"] >= 2},
+            {"id": "first_query", "title": "Grounded question answered with source citations", "done": len(st["recent_conversations"]) >= 1},
+            {"id": "team_invited", "title": "Second team member invited with RBAC role", "done": u["users"] >= 2},
+            {"id": "mcp_connected", "title": "Read-only ChatGPT OAuth MCP token issued", "done": has_mcp},
+            {"id": "backup_verified", "title": "First verifiable tenant backup exported", "done": has_export},
+        ]
+        done_cnt = sum(1 for x in steps if x["done"])
+        return {"tenant_id": tenant_id, "completed": done_cnt, "total": len(steps), "percent": round((done_cnt / len(steps)) * 100), "steps": steps}
+
+    def create_support_ticket(self, *, tenant_id: str, subject: str, message: str, severity: str, actor: str, actor_role: str) -> Dict[str, Any]:
+        sev = severity.upper() if severity.upper() in {"P1", "P2", "P3"} else "P3"
+        tid = f"sup_{secrets.token_hex(6)}"
+        at = now_iso()
+        with self._lock:
+            conn = self._conn()
+            try:
+                conn.execute(
+                    "INSERT INTO support_tickets (ticket_id, tenant_id, subject, message, severity, status, created_by, created_at) VALUES (?, ?, ?, ?, ?, 'open', ?, ?)",
+                    (tid, tenant_id, subject.strip()[:120], message.strip()[:2000], sev, actor, at),
+                )
+                self._append_audit_locked(
+                    conn,
+                    tenant_id=tenant_id,
+                    actor=actor,
+                    role=actor_role,
+                    event_type="support.ticket_created",
+                    target=tid,
+                    outcome="OPEN",
+                    details={"severity": sev},
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        return {"ticket_id": tid, "tenant_id": tenant_id, "subject": subject.strip()[:120], "severity": sev, "status": "open", "created_at": at}
+
+    def list_support_tickets(self, tenant_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        with self._lock:
+            conn = self._conn()
+            try:
+                if tenant_id:
+                    rows = conn.execute("SELECT * FROM support_tickets WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 50", (tenant_id,)).fetchall()
+                else:
+                    rows = conn.execute("SELECT * FROM support_tickets ORDER BY created_at DESC LIMIT 50").fetchall()
+                return [dict(r) for r in rows]
+            finally:
+                conn.close()
+
+    def update_org_plan(self, *, tenant_id: str, plan: str, actor: str, actor_role: str) -> Dict[str, Any]:
+        if plan not in PLAN_DEFAULTS:
+            raise SaaSError(400, f"Invalid plan {plan!r}")
+        lim = PLAN_DEFAULTS[plan]
+        at = now_iso()
+        with self._lock:
+            conn = self._conn()
+            try:
+                cur = conn.execute(
+                    "UPDATE organizations SET plan = ?, max_users = ?, max_docs = ?, max_storage_mb = ?, updated_at = ? WHERE tenant_id = ?",
+                    (plan, lim["max_users"], lim["max_docs"], lim["max_storage_mb"], at, tenant_id),
+                )
+                if cur.rowcount == 0:
+                    raise SaaSError(404, "Organization not found")
+                self._append_audit_locked(
+                    conn,
+                    tenant_id=tenant_id,
+                    actor=actor,
+                    role=actor_role,
+                    event_type="org.plan_updated",
+                    target=tenant_id,
+                    outcome="OK",
+                    details={"plan": plan, **lim},
+                )
+                conn.commit()
+                return {"tenant_id": tenant_id, "plan": plan, **lim}
+            finally:
+                conn.close()
+
+    def create_platform_backup_snapshot(self, *, actor: str, actor_role: str) -> Dict[str, Any]:
+        """Creates a verified SHA-256 ZIP snapshot of SQLite DB + tenant raw storage."""
+        bdir = self.data_dir / "backups"
+        bdir.mkdir(parents=True, exist_ok=True)
+        ts = now_dt().strftime("%Y%m%dT%H%M%SZ")
+        snap_path = bdir / f"innerchispa_saas_backup_{ts}.zip"
+        with self._lock:
+            with zipfile.ZipFile(snap_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                if self.db_path.is_file():
+                    zf.write(self.db_path, arcname="second_brain_saas.sqlite3")
+                for p in sorted(self.storage_root.rglob("*")):
+                    if p.is_file():
+                        zf.write(p, arcname=f"storage/{p.relative_to(self.storage_root).as_posix()}")
+            raw = snap_path.read_bytes()
+            sha = hashlib.sha256(raw).hexdigest()
+            conn = self._conn()
+            try:
+                self._append_audit_locked(
+                    conn,
+                    tenant_id="innerchispa-system",
+                    actor=actor,
+                    role=actor_role,
+                    event_type="platform.backup_snapshot",
+                    target=snap_path.name,
+                    outcome="VERIFIED",
+                    details={"size_bytes": len(raw), "sha256": sha},
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        return {"backup_file": snap_path.name, "size_bytes": len(raw), "sha256": sha, "created_at": now_iso()}

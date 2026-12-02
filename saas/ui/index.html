@@ -10,12 +10,13 @@
   <style>
     :root {
       --bg: #0b111c;
-      --surface: rgba(16, 26, 40, 0.86);
-      --surface-2: rgba(20, 34, 53, 0.94);
+      --surface: rgba(16, 26, 40, 0.88);
+      --surface-2: rgba(21, 35, 55, 0.95);
       --ink: #edf2f8;
       --muted: #9eb0c2;
       --dim: #65798c;
       --line: #233344;
+      --line-hi: rgba(164, 228, 222, 0.38);
       --teal: #a4e4de;
       --teal-soft: rgba(164, 228, 222, 0.14);
       --coral: #ef9e8a;
@@ -30,15 +31,16 @@
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
       background:
-        radial-gradient(circle at 12% 8%, rgba(164, 228, 222, 0.09) 0%, transparent 44%),
-        radial-gradient(circle at 86% 14%, rgba(239, 158, 138, 0.07) 0%, transparent 38%),
+        radial-gradient(circle at 12% 8%, rgba(164, 228, 222, 0.10) 0%, transparent 44%),
+        radial-gradient(circle at 88% 12%, rgba(239, 158, 138, 0.08) 0%, transparent 38%),
         linear-gradient(180deg, #0b111c 0%, #0d1626 100%);
       color: var(--ink);
       font-family: var(--sans);
       min-height: 100vh;
       line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
     }
-    .shell { max-width: 1440px; margin: 0 auto; padding: 20px 22px 56px; }
+    .shell { max-width: 1440px; margin: 0 auto; padding: 18px 20px 56px; }
     .topbar {
       display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px;
       padding: 16px 22px; background: var(--surface); border: 1px solid var(--line);
@@ -46,71 +48,84 @@
     }
     .brand { display: flex; align-items: center; gap: 14px; }
     .mark {
-      width: 42px; height: 42px; border-radius: 10px; border: 1px solid rgba(164,228,222,0.35);
-      background: linear-gradient(135deg, rgba(164,228,222,0.2), rgba(239,158,138,0.12));
-      display: grid; place-items: center; color: var(--teal); font-family: var(--mono); font-weight: 600;
+      width: 42px; height: 42px; border-radius: 10px; border: 1px solid var(--line-hi);
+      background: linear-gradient(135deg, rgba(164,228,222,0.22), rgba(239,158,138,0.14));
+      display: grid; place-items: center; color: var(--teal); font-family: var(--mono); font-weight: 700;
     }
     .brand h1 { font-size: 1.15rem; font-weight: 600; letter-spacing: -0.02em; }
     .brand h1 span { color: var(--teal); font-weight: 400; }
     .brand p { font-size: 0.78rem; color: var(--muted); font-family: var(--mono); }
     .pill {
-      display: inline-flex; align-items: center; padding: 5px 10px; border-radius: 999px;
-      font-family: var(--mono); font-size: 0.74rem; border: 1px solid var(--line); color: var(--teal);
+      display: inline-flex; align-items: center; padding: 5px 11px; border-radius: 999px;
+      font-family: var(--mono); font-size: 0.73rem; border: 1px solid var(--line-hi); color: var(--teal);
       background: var(--teal-soft);
     }
-    .pill.warn { color: var(--coral); background: var(--coral-soft); border-color: rgba(239,158,138,0.35); }
+    .pill.coral { color: var(--coral); background: var(--coral-soft); border-color: rgba(239,158,138,0.38); }
     .btn {
-      background: linear-gradient(135deg, #2b6a7d, #1f4f61); color: var(--ink);
-      border: 1px solid rgba(164,228,222,0.4); border-radius: 8px; padding: 9px 15px;
+      background: linear-gradient(135deg, #2b6a7d, #1e4b5c); color: var(--ink);
+      border: 1px solid var(--line-hi); border-radius: 8px; padding: 9px 15px;
       font-family: var(--sans); font-size: 0.85rem; font-weight: 500; cursor: pointer;
     }
     .btn.secondary { background: transparent; border-color: var(--line); color: var(--muted); }
-    .btn:focus, input:focus, textarea:focus, select:focus { outline: 2px solid var(--teal); outline-offset: 2px; }
-    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 16px; }
-    .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-bottom: 18px; }
+    .btn.sm { padding: 6px 10px; font-size: 0.76rem; }
+    .btn:focus, input:focus, textarea:focus, select:focus, .tab:focus { outline: 2px solid var(--teal); outline-offset: 2px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); gap: 16px; }
+    .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; margin-bottom: 18px; }
     .card {
       background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
       padding: 20px; margin-bottom: 16px;
     }
-    .card h2 { font-size: 1rem; font-weight: 600; margin-bottom: 6px; }
+    .card h2 { font-size: 1.02rem; font-weight: 600; margin-bottom: 5px; letter-spacing: -0.01em; }
+    .card h3 { font-size: 0.9rem; font-weight: 600; margin: 12px 0 8px; color: var(--teal); }
     .card p.sub { font-size: 0.82rem; color: var(--muted); margin-bottom: 14px; }
-    .kpi-val { font-size: 1.7rem; font-weight: 700; color: var(--teal); font-family: var(--mono); margin: 4px 0; }
+    .kpi-val { font-size: 1.65rem; font-weight: 700; color: var(--teal); font-family: var(--mono); margin: 4px 0; }
+    .meter { width: 100%; height: 6px; border-radius: 999px; background: #090f19; overflow: hidden; margin-top: 8px; border: 1px solid var(--line); }
+    .meter-fill { height: 100%; background: linear-gradient(90deg, var(--teal), var(--coral)); width: 0%; transition: width 0.3s ease; }
     .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
     .tab {
       background: var(--surface); border: 1px solid var(--line); color: var(--muted);
-      padding: 8px 14px; border-radius: 8px; cursor: pointer; font-size: 0.83rem;
+      padding: 8px 13px; border-radius: 8px; cursor: pointer; font-size: 0.82rem;
     }
-    .tab.active { background: var(--teal-soft); color: var(--teal); border-color: rgba(164,228,222,0.4); }
+    .tab.active { background: var(--teal-soft); color: var(--teal); border-color: var(--line-hi); }
     .pane { display: none; }
     .pane.active { display: block; }
-    .field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
-    .field label { font-size: 0.78rem; color: var(--muted); font-family: var(--mono); }
+    .field { display: flex; flex-direction: column; gap: 5px; margin-bottom: 12px; }
+    .field label { font-size: 0.76rem; color: var(--muted); font-family: var(--mono); }
     input, textarea, select {
       background: #090f19; border: 1px solid var(--line); color: var(--ink);
-      border-radius: 8px; padding: 9px 12px; font-family: var(--sans); font-size: 0.86rem;
+      border-radius: 8px; padding: 9px 12px; font-family: var(--sans); font-size: 0.86rem; width: 100%;
     }
     textarea { min-height: 110px; font-family: var(--mono); font-size: 0.8rem; }
-    table { width: 100%; border-collapse: collapse; font-size: 0.83rem; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
     th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--line); }
-    th { color: var(--muted); font-family: var(--mono); font-size: 0.74rem; text-transform: uppercase; }
-    .mono { font-family: var(--mono); font-size: 0.78rem; }
+    th { color: var(--muted); font-family: var(--mono); font-size: 0.72rem; text-transform: uppercase; }
+    .mono { font-family: var(--mono); font-size: 0.77rem; }
     .banner {
       padding: 10px 14px; border-radius: 10px; margin-bottom: 14px; font-size: 0.84rem;
       border: 1px solid var(--line); background: var(--surface-2); display: none;
     }
     .banner.show { display: block; }
-    .banner.ok { border-color: rgba(74,222,128,0.4); color: var(--emerald); }
-    .banner.err { border-color: rgba(251,113,133,0.4); color: var(--rose); }
+    .banner.ok { border-color: rgba(74,222,128,0.45); color: var(--emerald); }
+    .banner.err { border-color: rgba(251,113,133,0.45); color: var(--rose); }
     .graph-box {
-      width: 100%; height: 420px; background: #070c15; border: 1px solid var(--line);
-      border-radius: 12px; overflow: hidden;
+      width: 100%; height: 420px; background: radial-gradient(circle at 50% 50%, rgba(164,228,222,0.06), #060a12 72%);
+      border: 1px solid var(--line); border-radius: 12px; overflow: hidden;
     }
     .pre-box {
       background: #070c15; border: 1px solid var(--line); border-radius: 10px; padding: 14px;
-      font-family: var(--mono); font-size: 0.78rem; white-space: pre-wrap; color: var(--ink);
-      max-height: 300px; overflow: auto;
+      font-family: var(--mono); font-size: 0.77rem; white-space: pre-wrap; color: var(--ink);
+      max-height: 310px; overflow: auto;
+    }
+    .step-row {
+      display: flex; align-items: center; justify-content: space-between; padding: 9px 12px;
+      border: 1px solid var(--line); border-radius: 10px; margin-bottom: 8px; background: #090f19;
     }
     .hidden { display: none !important; }
+    @media (max-width: 640px) {
+      .shell { padding: 12px 12px 40px; }
+      .topbar { padding: 14px; }
+      .graph-box { height: 320px; }
+    }
   </style>
 </head>
 <body>
@@ -120,90 +135,97 @@
         <div class="mark" aria-hidden="true">IS</div>
         <div>
           <h1>InnerChispa Cloud <span>Second Brain</span></h1>
-          <p id="tenant-subtitle">One Spark V5 · Cloud-Native Multi-Tenant Knowledge &amp; MCP Platform</p>
+          <p id="tenant-subtitle">One Spark V5 · Cloud-Native Multi-Tenant Knowledge Graph &amp; OAuth MCP</p>
         </div>
       </div>
       <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
         <span class="pill" id="cloud-badge">CLOUD INDEPENDENT</span>
-        <span class="pill warn" id="role-badge">GUEST</span>
+        <span class="pill coral" id="role-badge">GUEST</span>
         <button id="logout-btn" class="btn secondary hidden" type="button">Sign Out</button>
       </div>
     </header>
 
     <div id="status-banner" class="banner" role="status" aria-live="polite"></div>
 
-    <!-- Login & Recovery Screen -->
+    <!-- 1 & 2. Login + Access Recovery -->
     <section id="auth-view" class="grid-2">
       <div class="card">
         <h2>Sign In to Your Organization Brain</h2>
-        <p class="sub">Server-enforced multi-tenant isolation. Session tokens live strictly in memory (never stored in URL or browser storage).</p>
-        <div class="field">
-          <label for="login-email">Work Email</label>
-          <input id="login-email" type="email" autocomplete="username" placeholder="admin@organization.com">
-        </div>
-        <div class="field">
-          <label for="login-password">Password</label>
-          <input id="login-password" type="password" autocomplete="current-password" placeholder="••••••••">
-        </div>
+        <p class="sub">Strict server-side tenant isolation. Session tokens live only in JS closure memory — never in URL or browser storage.</p>
+        <div class="field"><label for="login-email">Work Email</label><input id="login-email" type="email" autocomplete="username" placeholder="elena@helios-energy.example"></div>
+        <div class="field"><label for="login-password">Password</label><input id="login-password" type="password" autocomplete="current-password" placeholder="••••••••"></div>
         <button id="login-btn" class="btn" type="button">Sign In</button>
       </div>
       <div class="card">
-        <h2>Enterprise Security &amp; Access Recovery</h2>
-        <p class="sub">Need an account or password reset? Contact your organization administrator or InnerChispa Support.</p>
-        <div class="pre-box">Tenant Isolation: Server-derived tenant_id on every API &amp; MCP call
-Document Integrity: Verbatim raw storage + SHA-256 hash verification
-Commercial MCP: OAuth 2.0 read-only (7 governed tools) for ChatGPT Business/Pro
-Cloud Continuity: Runs independently of local office Intel/AMD hardware</div>
+        <h2>Access Recovery</h2>
+        <p class="sub">Time-limited (15 min) single-use hashed recovery tokens revoke all prior sessions upon password reset.</p>
+        <div class="field"><label for="rec-email">Account Email</label><input id="rec-email" type="email" placeholder="user@organization.com"></div>
+        <button id="rec-req-btn" class="btn secondary" type="button">Request Recovery Token</button>
+        <div style="margin-top:12px" class="field"><label for="rec-token">Recovery Token</label><input id="rec-token" type="text" placeholder="icr_..."></div>
+        <div class="field"><label for="rec-new-pw">New Password (min 8 chars)</label><input id="rec-new-pw" type="password" placeholder="NewStrongPass!2026"></div>
+        <button id="rec-confirm-btn" class="btn" type="button">Reset Password</button>
       </div>
     </section>
 
-    <!-- Authenticated Workspace -->
+    <!-- Authenticated Multi-Tenant Workspace -->
     <div id="workspace-view" class="hidden">
       <section class="kpi-grid" aria-label="Organization metrics">
-        <div class="card"><div class="mono">DOCUMENTS INDEXED</div><div class="kpi-val" id="kpi-docs">0</div><div class="mono" id="kpi-quota">Quota: —</div></div>
+        <div class="card"><div class="mono">DOCUMENTS INDEXED</div><div class="kpi-val" id="kpi-docs">0</div><div class="mono" id="kpi-quota">Limit: —</div><div class="meter"><div class="meter-fill" id="meter-docs"></div></div></div>
         <div class="card"><div class="mono">KNOWLEDGE GRAPH</div><div class="kpi-val" id="kpi-graph">0</div><div class="mono" id="kpi-edges">0 relations</div></div>
         <div class="card"><div class="mono">TEAM USERS</div><div class="kpi-val" id="kpi-users">0</div><div class="mono" id="kpi-plan">Plan: —</div></div>
         <div class="card"><div class="mono">SHA-256 AUDIT CHAIN</div><div class="kpi-val" id="kpi-audit">0</div><div class="mono" id="kpi-chain-state">Verified</div></div>
       </section>
 
       <nav class="tabs" role="tablist" aria-label="Second Brain sections">
-        <button class="tab active" data-pane="pane-search" type="button">Ask &amp; Smart Search</button>
+        <button class="tab active" data-pane="pane-search" type="button">Ask &amp; Conversations</button>
         <button class="tab" data-pane="pane-graph" type="button">Knowledge Graph</button>
         <button class="tab" data-pane="pane-docs" type="button">Documents &amp; Upload</button>
+        <button class="tab" data-pane="pane-onboarding" type="button">Onboarding &amp; Plan</button>
         <button class="tab" data-pane="pane-connectors" type="button">Connectors &amp; Sync</button>
-        <button class="tab" data-pane="pane-mcp" type="button">ChatGPT MCP</button>
-        <button class="tab" data-pane="pane-users" type="button">Users &amp; Roles</button>
+        <button class="tab" data-pane="pane-mcp" type="button">ChatGPT OAuth MCP</button>
+        <button class="tab" data-pane="pane-users" type="button">Users &amp; RBAC</button>
         <button class="tab" data-pane="pane-audit" type="button">Audit, Export &amp; Support</button>
         <button class="tab hidden" id="tab-admin-btn" data-pane="pane-admin" type="button">InnerChispa Admin</button>
       </nav>
 
+      <!-- Ask & Conversations -->
       <section id="pane-search" class="pane active card">
-        <h2>Ask Your Second Brain (Grounded Citations)</h2>
-        <p class="sub">Every answer cites real document IDs, chunk indices, and SHA-256 hashes strictly inside your organization.</p>
-        <div class="field">
-          <label for="ask-input">Question</label>
-          <input id="ask-input" type="text" placeholder="e.g. What is our escalation procedure for grid telemetry outages?">
-        </div>
+        <h2>Grounded Search &amp; Organization Memory</h2>
+        <p class="sub">Answers are synthesized strictly from verified documents in your tenant, citing exact doc IDs and SHA-256 hashes.</p>
+        <div class="field"><label for="ask-input">Ask a question</label><input id="ask-input" type="text" placeholder="e.g. What is the escalation procedure for SolarCore inverter disconnects?"></div>
         <button id="ask-btn" class="btn" type="button">Search &amp; Answer</button>
-        <div style="margin-top:14px" id="ask-output" class="pre-box">Ask a question after uploading documents to see grounded citations.</div>
+        <div style="margin-top:14px" id="ask-output" class="pre-box">Ask a question to see grounded citations from your organization's memory.</div>
+        <h3>Recent Conversations</h3>
+        <div id="conv-list" class="pre-box">No conversations recorded yet.</div>
       </section>
 
+      <!-- Interactive Knowledge Graph + Source Drilldown -->
       <section id="pane-graph" class="pane card">
-        <h2>Interactive Knowledge Graph (Real Processed Entities)</h2>
-        <p class="sub">Click any node to inspect its extracted kind, connected relations, and source documents.</p>
+        <h2>Interactive Knowledge Graph (Derived from Processed Documents)</h2>
+        <p class="sub">Click any entity or document node to inspect relations and open the verified original source file.</p>
         <div class="graph-box"><svg id="graph-svg" width="100%" height="100%" viewBox="0 0 1100 420" role="img" aria-label="Tenant knowledge graph"></svg></div>
-        <div style="margin-top:12px" id="graph-inspector" class="pre-box">Select a node in the graph to inspect supporting documents.</div>
+        <div class="grid-2" style="margin-top:14px">
+          <div>
+            <h3>Selected Node Inspector</h3>
+            <div id="graph-inspector" class="pre-box">Select a node in the graph to inspect extracted relations and supporting documents.</div>
+          </div>
+          <div>
+            <h3>Verified Source Document Preview</h3>
+            <div id="graph-doc-preview" class="pre-box">Click a node linked to a document to load its verified source text and SHA-256 integrity status.</div>
+          </div>
+        </div>
       </section>
 
+      <!-- Documents & Upload -->
       <section id="pane-docs" class="pane card">
-        <h2>Documents &amp; Direct Ingestion</h2>
-        <p class="sub">Uploaded files are stored verbatim in your isolated tenant store with SHA-256 verification and automatic graph extraction.</p>
+        <h2>Documents &amp; Durable Ingestion</h2>
+        <p class="sub">Raw files are stored verbatim inside your isolated tenant partition with SHA-256 deduplication and live graph extraction.</p>
         <div class="grid-2">
           <div>
             <div class="field"><label for="doc-title">Title</label><input id="doc-title" type="text" placeholder="SOP — Incident Escalation"></div>
-            <div class="field"><label for="doc-type">Type</label><select id="doc-type"><option value="document">Document</option><option value="procedure">Procedure / SOP</option><option value="project">Project Brief</option></select></div>
+            <div class="field"><label for="doc-type">Document Type</label><select id="doc-type"><option value="document">Document</option><option value="procedure">Procedure / SOP</option><option value="project">Project Brief</option></select></div>
             <div class="field"><label for="doc-content">Markdown / Text Content</label><textarea id="doc-content" placeholder="Project: SolarCore Grid&#10;System: Telemetry Gateway&#10;Procedure: Escalate P1 outage within 15 minutes..."></textarea></div>
-            <button id="upload-btn" class="btn" type="button">Ingest &amp; Build Graph</button>
+            <button id="upload-btn" class="btn" type="button">Ingest &amp; Update Graph</button>
           </div>
           <div>
             <table><thead><tr><th>Title</th><th>Type</th><th>Chunks</th><th>SHA-256</th></tr></thead><tbody id="docs-tbody"></tbody></table>
@@ -211,40 +233,81 @@ Cloud Continuity: Runs independently of local office Intel/AMD hardware</div>
         </div>
       </section>
 
+      <!-- Enterprise Onboarding & Plan Usage -->
+      <section id="pane-onboarding" class="pane card">
+        <h2>Enterprise Onboarding &amp; Plan Limits</h2>
+        <p class="sub" id="onboarding-summary">Live readiness checklist for your organization workspace.</p>
+        <div id="onboarding-steps"></div>
+      </section>
+
+      <!-- Connectors & Incremental Sync -->
       <section id="pane-connectors" class="pane card">
         <h2>Authorized Connectors &amp; Sync Status</h2>
-        <p class="sub">MVP priority: Direct Upload, Notion OAuth, and Google Drive OAuth with per-tenant incremental sync.</p>
+        <p class="sub">MVP connectors: Direct Upload, Notion OAuth, and Google Drive OAuth — strictly limited to authorized tenant sources.</p>
         <table><thead><tr><th>Provider</th><th>Connector</th><th>Status</th><th>Items Synced</th><th>Last Sync</th></tr></thead><tbody id="conn-tbody"></tbody></table>
       </section>
 
+      <!-- ChatGPT Commercial Read-Only MCP -->
       <section id="pane-mcp" class="pane card">
-        <h2>Commercial ChatGPT MCP (Read-Only OAuth 2.0)</h2>
-        <p class="sub">Connect ChatGPT Business or Pro to 7 read-only tools scoped strictly to your authenticated organization.</p>
-        <button id="mint-mcp-btn" class="btn" type="button">Generate Scoped MCP Token (brain:read)</button>
-        <div style="margin-top:12px" id="mcp-output" class="pre-box">Endpoint: https://brain.innerchispa.us/mcp
-Discovery: /.well-known/oauth-protected-resource
-Tools: search_knowledge, fetch_document, list_sources, get_entity_context, get_project_summary, get_company_procedures, get_memory_status</div>
+        <h2>Commercial ChatGPT MCP (OAuth 2.0 PKCE · Read-Only)</h2>
+        <p class="sub">7 governed read-only tools. Tenant isolation is derived exclusively from the verified OAuth token.</p>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px">
+          <button id="mint-mcp-btn" class="btn" type="button">Generate Scoped MCP Token (brain:read)</button>
+        </div>
+        <div id="mcp-output" class="pre-box">MCP Endpoint: https://brain.innerchispa.us/mcp
+OAuth Protected Resource Metadata: /.well-known/oauth-protected-resource
+OAuth Authorization Server: /.well-known/oauth-authorization-server (PKCE S256 + Dynamic Registration)
+Read-Only Tools (7): search_knowledge, fetch_document, list_sources, get_entity_context, get_project_summary, get_company_procedures, get_memory_status</div>
       </section>
 
+      <!-- Users & RBAC -->
       <section id="pane-users" class="pane card">
-        <h2>Organization Users &amp; RBAC</h2>
-        <p class="sub">Roles: viewer, member, org_admin. Enforced server-side on every endpoint.</p>
-        <table><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th></tr></thead><tbody id="users-tbody"></tbody></table>
+        <h2>Organization Users &amp; Permissions</h2>
+        <p class="sub">Server-enforced RBAC: viewer, member, org_admin.</p>
+        <div class="grid-2">
+          <div>
+            <h3>Invite Organization User</h3>
+            <div class="field"><label for="inv-name">Full Name</label><input id="inv-name" type="text" placeholder="Ana Morales"></div>
+            <div class="field"><label for="inv-email">Email</label><input id="inv-email" type="email" placeholder="ana@organization.com"></div>
+            <div class="field"><label for="inv-role">Role</label><select id="inv-role"><option value="viewer">viewer</option><option value="member">member</option><option value="org_admin">org_admin</option></select></div>
+            <div class="field"><label for="inv-pw">Initial Password</label><input id="inv-pw" type="password" placeholder="Min 8 characters"></div>
+            <button id="invite-btn" class="btn" type="button">Invite User</button>
+          </div>
+          <div>
+            <table><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th></tr></thead><tbody id="users-tbody"></tbody></table>
+          </div>
+        </div>
       </section>
 
+      <!-- Audit, Export & Support -->
       <section id="pane-audit" class="pane card">
         <h2>SHA-256 Audit Chain, Backup Export &amp; Support</h2>
-        <p class="sub">Every login, upload, query, MCP token issuance, and export is sealed in a tamper-evident hash chain.</p>
-        <div style="display:flex;gap:10px;margin-bottom:14px">
-          <button id="export-btn" class="btn" type="button">Export Verified Tenant Backup (JSON)</button>
+        <p class="sub">Export verifiable tenant backups or open a tracked support ticket with InnerChispa Operations.</p>
+        <div class="grid-2">
+          <div>
+            <button id="export-btn" class="btn" type="button">Export Verified Tenant Backup</button>
+            <div style="margin-top:12px" id="audit-output" class="pre-box">No audit records loaded yet.</div>
+          </div>
+          <div>
+            <h3>Open Support Ticket</h3>
+            <div class="field"><label for="sup-subj">Subject</label><input id="sup-subj" type="text" placeholder="Connector sync question"></div>
+            <div class="field"><label for="sup-sev">Severity</label><select id="sup-sev"><option value="P3">P3 Normal</option><option value="P2">P2 High</option><option value="P1">P1 Critical</option></select></div>
+            <div class="field"><label for="sup-msg">Details</label><textarea id="sup-msg" placeholder="Describe the issue..."></textarea></div>
+            <button id="sup-btn" class="btn" type="button">Submit Support Ticket</button>
+          </div>
         </div>
-        <div id="audit-output" class="pre-box">No audit records loaded yet.</div>
       </section>
 
+      <!-- InnerChispa Platform Administration (Governance Only) -->
       <section id="pane-admin" class="pane card">
         <h2>InnerChispa Platform Administration (Governance Only)</h2>
-        <p class="sub">Manage tenant organizations, plans, and lifecycle without indiscriminate access to customer document bodies.</p>
+        <p class="sub">Manage customer organizations, plans, suspension, platform health, and snapshots — zero indiscriminate access to private tenant documents.</p>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px">
+          <button id="admin-snap-btn" class="btn" type="button">Create Verified Platform Snapshot</button>
+        </div>
         <table><thead><tr><th>Tenant ID</th><th>Organization</th><th>Plan</th><th>Status</th><th>Users</th><th>Docs</th></tr></thead><tbody id="admin-orgs-tbody"></tbody></table>
+        <h3>Platform Health &amp; Snapshots</h3>
+        <div id="admin-health-output" class="pre-box">Sign in as superadmin to view platform telemetry.</div>
       </section>
     </div>
   </div>

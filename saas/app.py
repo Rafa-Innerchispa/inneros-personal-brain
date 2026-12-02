@@ -8,12 +8,14 @@
 
 from __future__ import annotations
 
+import html
 import os
+import urllib.parse
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import Body, FastAPI, File, Form, Header, HTTPException, Request, UploadFile, status
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi import Body, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile, status
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -219,6 +221,7 @@ def create_saas_app(
             "issuer": base_url,
             "authorization_endpoint": f"{base_url}/oauth/authorize",
             "token_endpoint": f"{base_url}/oauth/token",
+            "registration_endpoint": f"{base_url}/oauth/register",
             "revocation_endpoint": f"{base_url}/oauth/revoke",
             "scopes_supported": ["brain:read"],
             "response_types_supported": ["code"],
@@ -226,8 +229,114 @@ def create_saas_app(
             "code_challenge_methods_supported": ["S256"],
         }
 
+    @app.post("/oauth/register", status_code=status.HTTP_201_CREATED)
+    def oauth_register(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
+        try:
+            return store.register_oauth_client(
+                client_name=str(payload.get("client_name") or "ChatGPT MCP Client"),
+                redirect_uris=list(payload.get("redirect_uris") or []),
+            )
+        except SaaSError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+
+    @app.get("/oauth/authorize", response_class=HTMLResponse)
+    def oauth_authorize_form(
+        client_id: str = Query(...),
+        redirect_uri: str = Query(...),
+        code_challenge: str = Query(...),
+        code_challenge_method: str = Query("S256"),
+        scope: str = Query("brain:read"),
+        state: str = Query(""),
+        response_type: str = Query("code"),
+    ) -> HTMLResponse:
+        if response_type != "code":
+            raise HTTPException(status_code=400, detail="Only response_type=code is supported")
+        try:
+            cli = store.get_oauth_client(client_id)
+        except SaaSError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+        if redirect_uri not in cli["redirect_uris"]:
+            raise HTTPException(status_code=400, detail="Unregistered redirect_uri")
+        e = html.escape
+        page = f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Authorize {e(cli['client_name'])}</title>
+<style>body{{background:#0b111c;color:#edf2f8;font-family:system-ui,sans-serif;display:grid;place-items:center;min-height:100vh;margin:0}}
+.box{{max-width:440px;width:92%;background:#101a28;border:1px solid #233344;border-radius:14px;padding:24px}}
+label{{display:block;font-size:13px;color:#9eb0c2;margin:10px 0 4px}}input{{width:100%;padding:9px;border-radius:8px;border:1px solid #233344;background:#090f19;color:#edf2f8}}
+button{{margin-top:16px;width:100%;padding:10px;border-radius:8px;border:1px solid #a4e4de;background:#1f4f61;color:#edf2f8;font-weight:600;cursor:pointer}}</style></head>
+<body><form class="box" method="post" action="/oauth/authorize">
+<h2>Authorize {e(cli['client_name'])}</h2>
+<p style="color:#9eb0c2;font-size:13px">Read-only access (<code>brain:read</code>) strictly scoped to your organization's Second Brain.</p>
+<input type="hidden" name="client_id" value="{e(client_id)}">
+<input type="hidden" name="redirect_uri" value="{e(redirect_uri)}">
+<input type="hidden" name="code_challenge" value="{e(code_challenge)}">
+<input type="hidden" name="code_challenge_method" value="{e(code_challenge_method)}">
+<input type="hidden" name="scope" value="{e(scope)}">
+<input type="hidden" name="state" value="{e(state)}">
+<label>Organization Email</label><input name="email" type="email" required>
+<label>Password</label><input name="password" type="password" required>
+<button type="submit">Approve Read-Only MCP Access</button>
+</form></body></html>"""
+        return HTMLResponse(page)
+
+    @app.post("/oauth/authorize")
+    def oauth_authorize_submit(
+        client_id: str = Form(...),
+        redirect_uri: str = Form(...),
+        code_challenge: str = Form(...),
+        code_challenge_method: str = Form("S256"),
+        scope: str = Form("brain:read"),
+        state: str = Form(""),
+        email: str = Form(...),
+        password: str = Form(...),
+    ):
+        try:
+            login_res = store.login(email, password)
+            principal = login_res["user"]
+            code = store.create_oauth_auth_code(
+                client_id=client_id,
+                redirect_uri=redirect_uri,
+                scope=scope,
+                code_challenge=code_challenge,
+                code_challenge_method=code_challenge_method,
+                principal=principal,
+            )
+            sep = "&" if "?" in redirect_uri else "?"
+            qs = urllib.parse.urlencode({"code": code, **({"state": state} if state else {})})
+            return RedirectResponse(url=f"{redirect_uri}{sep}{qs}", status_code=status.HTTP_302_FOUND)
+        except SaaSError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+
+    @app.post("/oauth/token")
+    async def oauth_token_exchange(request: Request) -> Dict[str, Any]:
+        ctype = (request.headers.get("content-type") or "").lower()
+        if "application/json" in ctype:
+            data = await request.json()
+        else:
+            form = await request.form()
+            data = dict(form)
+        grant_type = str(data.get("grant_type") or "")
+        client_id = str(data.get("client_id") or "")
+        try:
+            if grant_type == "authorization_code":
+                return store.exchange_oauth_code(
+                    client_id=client_id,
+                    code=str(data.get("code") or ""),
+                    redirect_uri=str(data.get("redirect_uri") or ""),
+                    code_verifier=str(data.get("code_verifier") or ""),
+                    audience=f"{base_url}/mcp",
+                )
+            if grant_type == "refresh_token":
+                return store.refresh_oauth_token(
+                    client_id=client_id,
+                    refresh_token=str(data.get("refresh_token") or ""),
+                    audience=f"{base_url}/mcp",
+                )
+            raise SaaSError(400, f"Unsupported grant_type {grant_type!r}")
+        except SaaSError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+
     # ------------------------------------------------------------------
-    # Auth & Session Endpoints
+    # Auth, Access Recovery & Session Endpoints
     # ------------------------------------------------------------------
 
     @app.post("/api/auth/login")
@@ -236,6 +345,23 @@ def create_saas_app(
             return store.login(body.email, body.password)
         except SaaSError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+
+    @app.post("/api/auth/recovery/request")
+    def api_recovery_request(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
+        return store.request_password_recovery(str(payload.get("email") or ""))
+
+    @app.post("/api/auth/recovery/confirm")
+    def api_recovery_confirm(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
+        try:
+            return store.confirm_password_recovery(
+                email=str(payload.get("email") or ""),
+                recovery_token=str(payload.get("recovery_token") or ""),
+                new_password=str(payload.get("new_password") or ""),
+            )
+        except SaaSError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
 
     @app.get("/api/auth/me")
     def api_me(
@@ -469,6 +595,128 @@ def create_saas_app(
     ) -> Dict[str, Any]:
         p = require_auth(authorization, x_token, min_role="org_admin")
         return store.export_tenant_bundle(tenant_id=p["tenant_id"], actor=p["email"], actor_role=p["role"])
+
+    @app.get("/api/tenant/onboarding")
+    def tenant_onboarding(
+        authorization: Optional[str] = Header(None),
+        x_token: Optional[str] = Header(None, alias="X-InnerChispa-Token"),
+    ) -> Dict[str, Any]:
+        p = require_auth(authorization, x_token, min_role="viewer")
+        return store.get_onboarding_checklist(p["tenant_id"])
+
+    @app.post("/api/tenant/connectors/{provider}/configure")
+    def tenant_configure_connector(
+        provider: str,
+        payload: Dict[str, Any] = Body(...),
+        authorization: Optional[str] = Header(None),
+        x_token: Optional[str] = Header(None, alias="X-InnerChispa-Token"),
+    ) -> Dict[str, Any]:
+        p = require_auth(authorization, x_token, min_role="org_admin")
+        try:
+            return store.configure_connector(
+                tenant_id=p["tenant_id"],
+                provider=provider,
+                authorized_scope=str(payload.get("authorized_scope") or "read_only"),
+                source_refs=list(payload.get("source_refs") or []),
+                actor=p["email"],
+                actor_role=p["role"],
+            )
+        except SaaSError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+
+    @app.post("/api/tenant/connectors/{provider}/sync")
+    def tenant_sync_connector(
+        provider: str,
+        payload: Dict[str, Any] = Body(...),
+        authorization: Optional[str] = Header(None),
+        x_token: Optional[str] = Header(None, alias="X-InnerChispa-Token"),
+    ) -> Dict[str, Any]:
+        p = require_auth(authorization, x_token, min_role="member")
+        try:
+            return store.sync_connector_items(
+                tenant_id=p["tenant_id"],
+                provider=provider,
+                items=list(payload.get("items") or []),
+                actor=p["email"],
+                actor_role=p["role"],
+            )
+        except SaaSError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+
+    @app.get("/api/tenant/support")
+    def tenant_list_support(
+        authorization: Optional[str] = Header(None),
+        x_token: Optional[str] = Header(None, alias="X-InnerChispa-Token"),
+    ) -> Dict[str, Any]:
+        p = require_auth(authorization, x_token, min_role="viewer")
+        return {"tenant_id": p["tenant_id"], "tickets": store.list_support_tickets(p["tenant_id"])}
+
+    @app.post("/api/tenant/support", status_code=status.HTTP_201_CREATED)
+    def tenant_create_support(
+        payload: Dict[str, Any] = Body(...),
+        authorization: Optional[str] = Header(None),
+        x_token: Optional[str] = Header(None, alias="X-InnerChispa-Token"),
+    ) -> Dict[str, Any]:
+        p = require_auth(authorization, x_token, min_role="viewer")
+        return store.create_support_ticket(
+            tenant_id=p["tenant_id"],
+            subject=str(payload.get("subject") or "Support Request"),
+            message=str(payload.get("message") or ""),
+            severity=str(payload.get("severity") or "P3"),
+            actor=p["email"],
+            actor_role=p["role"],
+        )
+
+    @app.post("/api/admin/orgs/{tenant_id}/plan")
+    def admin_update_plan(
+        tenant_id: str,
+        payload: Dict[str, Any] = Body(...),
+        authorization: Optional[str] = Header(None),
+        x_token: Optional[str] = Header(None, alias="X-InnerChispa-Token"),
+    ) -> Dict[str, Any]:
+        p = require_auth(authorization, x_token, min_role="superadmin", allow_superadmin_tenant_ops=True)
+        try:
+            return store.update_org_plan(
+                tenant_id=tenant_id,
+                plan=str(payload.get("plan") or ""),
+                actor=p["email"],
+                actor_role=p["role"],
+            )
+        except SaaSError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+
+    @app.get("/api/admin/health")
+    def admin_platform_health(
+        authorization: Optional[str] = Header(None),
+        x_token: Optional[str] = Header(None, alias="X-InnerChispa-Token"),
+    ) -> Dict[str, Any]:
+        require_auth(authorization, x_token, min_role="superadmin", allow_superadmin_tenant_ops=True)
+        orgs = store.list_organizations_admin()
+        return {
+            "status": "healthy",
+            "cloud_independent": True,
+            "observed_at": now_iso(),
+            "tenants_total": len(orgs),
+            "tenants_active": sum(1 for o in orgs if o["status"] == "active"),
+            "open_support_tickets": len([t for t in store.list_support_tickets() if t["status"] == "open"]),
+            "platform_audit_chain": store.verify_audit_chain("innerchispa-system"),
+        }
+
+    @app.get("/api/admin/support")
+    def admin_list_support(
+        authorization: Optional[str] = Header(None),
+        x_token: Optional[str] = Header(None, alias="X-InnerChispa-Token"),
+    ) -> Dict[str, Any]:
+        require_auth(authorization, x_token, min_role="superadmin", allow_superadmin_tenant_ops=True)
+        return {"tickets": store.list_support_tickets()}
+
+    @app.post("/api/admin/backup/snapshot")
+    def admin_backup_snapshot(
+        authorization: Optional[str] = Header(None),
+        x_token: Optional[str] = Header(None, alias="X-InnerChispa-Token"),
+    ) -> Dict[str, Any]:
+        p = require_auth(authorization, x_token, min_role="superadmin", allow_superadmin_tenant_ops=True)
+        return store.create_platform_backup_snapshot(actor=p["email"], actor_role=p["role"])
 
     # ------------------------------------------------------------------
     # Dedicated Commercial Read-Only MCP Endpoint (/mcp, JSON-RPC 2.0)

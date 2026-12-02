@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import tempfile
 import unittest
+import urllib.parse
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -245,6 +248,191 @@ class SecondBrainSaaSMVPTests(unittest.TestCase):
         self.assertNotIn("innerHTML", js.text)
         self.assertNotIn("localStorage", js.text)
         self.assertNotIn("sessionStorage", js.text)
+
+    def test_oauth_pkce_s256_refresh_rotation_recovery_connectors_and_admin_snapshot(self) -> None:
+        sa_tok = self._login("admin@innerchispa.us", "SuperSecret!2026")
+        sa_h = {"Authorization": f"Bearer {sa_tok}"}
+        self.assertEqual(
+            self.client.post(
+                "/api/admin/orgs",
+                headers=sa_h,
+                json={
+                    "tenant_id": "org-aurora",
+                    "name": "Aurora Biotech",
+                    "plan": "cloud_essential",
+                    "admin_email": "lead@aurora-bio.example",
+                    "admin_name": "Clara Diaz",
+                    "admin_password": "AuroraInit!2026",
+                },
+            ).status_code,
+            201,
+        )
+
+        # 1. OAuth 2.0 Dynamic Client Registration + PKCE S256 Authorization Code Flow
+        as_meta = self.client.get("/.well-known/oauth-authorization-server").json()
+        self.assertIn("registration_endpoint", as_meta)
+
+        reg = self.client.post(
+            "/oauth/register",
+            json={"client_name": "ChatGPT Business Connector", "redirect_uris": ["https://chatgpt.com/connector_platform_oauth_redirect"]},
+        )
+        self.assertEqual(reg.status_code, 201, reg.text)
+        client_id = reg.json()["client_id"]
+        redirect_uri = "https://chatgpt.com/connector_platform_oauth_redirect"
+
+        verifier = "pkce_verifier_secret_string_with_sufficient_entropy_2026"
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).rstrip(b"=").decode("ascii")
+
+        # Consent HTML form renders cleanly
+        form_r = self.client.get(
+            "/oauth/authorize",
+            params={
+                "client_id": client_id,
+                "redirect_uri": redirect_uri,
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "scope": "brain:read",
+                "state": "st_xyz",
+                "response_type": "code",
+            },
+        )
+        self.assertEqual(form_r.status_code, 200)
+        self.assertIn("ChatGPT Business Connector", form_r.text)
+
+        # Submit consent -> 302 redirect with ?code=...&state=st_xyz
+        auth_r = self.client.post(
+            "/oauth/authorize",
+            data={
+                "client_id": client_id,
+                "redirect_uri": redirect_uri,
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "scope": "brain:read",
+                "state": "st_xyz",
+                "email": "lead@aurora-bio.example",
+                "password": "AuroraInit!2026",
+            },
+            follow_redirects=False,
+        )
+        self.assertEqual(auth_r.status_code, 302)
+        loc = urllib.parse.urlparse(auth_r.headers["location"])
+        qs = urllib.parse.parse_qs(loc.query)
+        self.assertEqual(qs["state"][0], "st_xyz")
+        code = qs["code"][0]
+
+        # Bad PKCE verifier -> 400
+        bad_pkce = self.client.post(
+            "/oauth/token",
+            data={
+                "grant_type": "authorization_code",
+                "client_id": client_id,
+                "code": code,
+                "redirect_uri": redirect_uri,
+                "code_verifier": "wrong_verifier",
+            },
+        )
+        self.assertEqual(bad_pkce.status_code, 400)
+
+        # Valid PKCE exchange -> access_token + refresh_token
+        tok_r = self.client.post(
+            "/oauth/token",
+            data={
+                "grant_type": "authorization_code",
+                "client_id": client_id,
+                "code": code,
+                "redirect_uri": redirect_uri,
+                "code_verifier": verifier,
+            },
+        )
+        self.assertEqual(tok_r.status_code, 200, tok_r.text)
+        acc = tok_r.json()["access_token"]
+        ref1 = tok_r.json()["refresh_token"]
+
+        # Code replay -> 400
+        self.assertEqual(
+            self.client.post(
+                "/oauth/token",
+                data={"grant_type": "authorization_code", "client_id": client_id, "code": code, "redirect_uri": redirect_uri, "code_verifier": verifier},
+            ).status_code,
+            400,
+        )
+
+        # Use OAuth access token on /mcp
+        mcp_r = self.client.post(
+            "/mcp",
+            headers={"Authorization": f"Bearer {acc}"},
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "get_memory_status", "arguments": {}}},
+        )
+        self.assertEqual(mcp_r.status_code, 200)
+        self.assertEqual(mcp_r.json()["result"]["structuredContent"]["tenant_id"], "org-aurora")
+
+        # Refresh token rotation -> new tokens, old refresh token immediately rejected!
+        ref_r = self.client.post("/oauth/token", data={"grant_type": "refresh_token", "client_id": client_id, "refresh_token": ref1})
+        self.assertEqual(ref_r.status_code, 200)
+        self.assertNotEqual(ref_r.json()["refresh_token"], ref1)
+        self.assertEqual(
+            self.client.post("/oauth/token", data={"grant_type": "refresh_token", "client_id": client_id, "refresh_token": ref1}).status_code,
+            401,
+        )
+
+        # 2. Connector config + incremental deduplicated Notion sync + onboarding + support
+        org_tok = self._login("lead@aurora-bio.example", "AuroraInit!2026")
+        oh = {"Authorization": f"Bearer {org_tok}"}
+        self.assertEqual(
+            self.client.post(
+                "/api/tenant/connectors/notion/configure",
+                headers=oh,
+                json={"authorized_scope": "workspace:aurora_sops", "source_refs": ["page_sop_01"]},
+            ).status_code,
+            200,
+        )
+        sync1 = self.client.post(
+            "/api/tenant/connectors/notion/sync",
+            headers=oh,
+            json={"items": [{"external_id": "page_sop_01", "title": "Cryo Storage SOP", "doc_type": "procedure", "content": "Procedure: Maintain cryo bank below -80C."}]},
+        )
+        self.assertEqual(sync1.status_code, 200)
+        self.assertEqual(sync1.json()["indexed"], 1)
+        # Re-sync same doc -> deduplicated = 1, indexed = 0
+        sync2 = self.client.post(
+            "/api/tenant/connectors/notion/sync",
+            headers=oh,
+            json={"items": [{"external_id": "page_sop_01", "title": "Cryo Storage SOP", "doc_type": "procedure", "content": "Procedure: Maintain cryo bank below -80C."}]},
+        )
+        self.assertEqual(sync2.json()["deduplicated"], 1)
+        self.assertEqual(sync2.json()["indexed"], 0)
+
+        ob = self.client.get("/api/tenant/onboarding", headers=oh).json()
+        self.assertGreaterEqual(ob["completed"], 3)
+
+        sup = self.client.post("/api/tenant/support", headers=oh, json={"subject": "Need Drive OAuth", "severity": "P2", "message": "Enable Drive sync"})
+        self.assertEqual(sup.status_code, 201)
+
+        # 3. Admin plan upgrade, health check & verified snapshot backup
+        self.assertEqual(self.client.post("/api/admin/orgs/org-aurora/plan", headers=sa_h, json={"plan": "cloud_professional"}).status_code, 200)
+        ah = self.client.get("/api/admin/health", headers=sa_h).json()
+        self.assertEqual(ah["status"], "healthy")
+        self.assertGreaterEqual(ah["open_support_tickets"], 1)
+        snap = self.client.post("/api/admin/backup/snapshot", headers=sa_h)
+        self.assertEqual(snap.status_code, 200)
+        self.assertEqual(len(snap.json()["sha256"]), 64)
+
+        # 4. Password recovery flow revokes old session and enables login with new password
+        rec = self.client.post("/api/auth/recovery/request", json={"email": "lead@aurora-bio.example"})
+        self.assertEqual(rec.status_code, 200)
+        rtok = rec.json()["delivery_preview_token"]
+        self.assertEqual(
+            self.client.post(
+                "/api/auth/recovery/confirm",
+                json={"email": "lead@aurora-bio.example", "recovery_token": rtok, "new_password": "AuroraNewPass!2026"},
+            ).status_code,
+            200,
+        )
+        # Old session revoked -> 401
+        self.assertEqual(self.client.get("/api/tenant/overview", headers=oh).status_code, 401)
+        # New password succeeds -> 200
+        new_tok = self._login("lead@aurora-bio.example", "AuroraNewPass!2026")
+        self.assertTrue(len(new_tok) > 20)
 
 
 if __name__ == "__main__":

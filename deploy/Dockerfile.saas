@@ -1,0 +1,20 @@
+FROM python:3.12-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    INNERCHISPA_SAAS_DATA_DIR=/data/saas
+
+WORKDIR /app
+RUN pip install --no-cache-dir fastapi uvicorn python-multipart
+
+COPY saas /app/saas
+
+RUN useradd --create-home --shell /usr/sbin/nologin appuser && \
+    mkdir -p /data/saas && chown -R appuser:appuser /data/saas /app
+USER appuser
+
+EXPOSE 8090
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/api/livez', timeout=3)" || exit 1
+
+CMD ["uvicorn", "saas.app:app", "--host", "0.0.0.0", "--port", "8090"]
